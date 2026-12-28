@@ -560,7 +560,7 @@ func (l *Lexer) unread() {
 
 // scanIDOrKeyword scans string to recognize literal token (for example 'in') or an identifier.
 func (l *Lexer) scanIDOrKeyword() (tok Token, lit string) {
-	var buffer []byte
+	start := l.pos
 IdentifierLoop:
 	for {
 		switch ch := l.read(); {
@@ -569,11 +569,10 @@ IdentifierLoop:
 		case isSpecialSymbol(ch) || isWhitespace(ch):
 			l.unread()
 			break IdentifierLoop
-		default:
-			buffer = append(buffer, ch)
 		}
 	}
-	s := string(buffer)
+	// the token is a substring of the input, no need to copy it
+	s := l.s[start:l.pos]
 	if val, ok := string2token[s]; ok { // is a literal token?
 		return val, s
 	}
@@ -584,16 +583,15 @@ IdentifierLoop:
 // special symbol identify non literal operators. "!=", "==", "="
 func (l *Lexer) scanSpecialSymbol() (Token, string) {
 	lastScannedItem := ScannedItem{}
-	var buffer []byte
+	start := l.pos
 SpecialSymbolLoop:
 	for {
 		switch ch := l.read(); {
 		case ch == 0:
 			break SpecialSymbolLoop
 		case isSpecialSymbol(ch):
-			buffer = append(buffer, ch)
-			if token, ok := string2token[string(buffer)]; ok {
-				lastScannedItem = ScannedItem{tok: token, literal: string(buffer)}
+			if token, ok := string2token[l.s[start:l.pos]]; ok {
+				lastScannedItem = ScannedItem{tok: token, literal: l.s[start:l.pos]}
 			} else if lastScannedItem.tok != 0 {
 				l.unread()
 				break SpecialSymbolLoop
@@ -604,7 +602,7 @@ SpecialSymbolLoop:
 		}
 	}
 	if lastScannedItem.tok == 0 {
-		return ErrorToken, fmt.Sprintf("error expected: keyword found '%s'", buffer)
+		return ErrorToken, fmt.Sprintf("error expected: keyword found '%s'", l.s[start:l.pos])
 	}
 	return lastScannedItem.tok, lastScannedItem.literal
 }
@@ -740,7 +738,7 @@ func (p *Parser) parseRequirement() (*Requirement, error) {
 	if err != nil {
 		return nil, err
 	}
-	var values sets.String
+	var values []string
 	switch operator {
 	case selection.In, selection.NotIn:
 		values, err = p.parseValues()
@@ -750,7 +748,7 @@ func (p *Parser) parseRequirement() (*Requirement, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewRequirement(key, operator, values.List(), field.WithPath(p.path))
+	return NewRequirement(key, operator, values, field.WithPath(p.path))
 
 }
 
@@ -806,7 +804,7 @@ func (p *Parser) parseOperator() (op selection.Operator, err error) {
 }
 
 // parseValues parses the values for set based matching (x,y,z)
-func (p *Parser) parseValues() (sets.String, error) {
+func (p *Parser) parseValues() ([]string, error) {
 	tok, lit := p.consume(Values)
 	if tok != OpenParToken {
 		return nil, fmt.Errorf("found '%s' expected: '('", lit)
@@ -824,7 +822,7 @@ func (p *Parser) parseValues() (sets.String, error) {
 		return s, nil
 	case ClosedParToken: // handles "()"
 		p.consume(Values)
-		return sets.NewString(""), nil
+		return []string{""}, nil
 	default:
 		return nil, fmt.Errorf("found '%s', expected: ',', ')' or identifier", lit)
 	}
@@ -832,52 +830,57 @@ func (p *Parser) parseValues() (sets.String, error) {
 
 // parseIdentifiersList parses a (possibly empty) list of
 // of comma separated (possibly empty) identifiers
-func (p *Parser) parseIdentifiersList() (sets.String, error) {
-	s := sets.NewString()
+func (p *Parser) parseIdentifiersList() ([]string, error) {
+	var values []string
 	for {
 		tok, lit := p.consume(Values)
 		switch tok {
 		case IdentifierToken:
-			s.Insert(lit)
+			values = append(values, lit)
 			tok2, lit2 := p.lookahead(Values)
 			switch tok2 {
 			case CommaToken:
 				continue
 			case ClosedParToken:
-				return s, nil
+				return sortedUniqueValues(values), nil
 			default:
 				return nil, fmt.Errorf("found '%s', expected: ',' or ')'", lit2)
 			}
 		case CommaToken: // handled here since we can have "(,"
-			if s.Len() == 0 {
-				s.Insert("") // to handle (,
+			if len(values) == 0 {
+				values = append(values, "") // to handle (,
 			}
 			tok2, _ := p.lookahead(Values)
 			if tok2 == ClosedParToken {
-				s.Insert("") // to handle ,)  Double "" removed by StringSet
-				return s, nil
+				values = append(values, "") // to handle ,)  Double "" removed by sortedUniqueValues
+				return sortedUniqueValues(values), nil
 			}
 			if tok2 == CommaToken {
-				s.Insert("") // to handle ,, Double "" removed by StringSet
+				values = append(values, "") // to handle ,, Double "" removed by sortedUniqueValues
 			}
 		default: // it can be operator
-			return s, fmt.Errorf("found '%s', expected: ',', or identifier", lit)
+			return sortedUniqueValues(values), fmt.Errorf("found '%s', expected: ',', or identifier", lit)
 		}
 	}
 }
 
+// sortedUniqueValues returns the values sorted and deduplicated, the same
+// result sets.String.List() gave, without building a map for a few values.
+func sortedUniqueValues(values []string) []string {
+	slices.Sort(values)
+
+	return slices.Compact(values)
+}
+
 // parseExactValue parses the only value for exact match style
-func (p *Parser) parseExactValue() (sets.String, error) {
-	s := sets.NewString()
+func (p *Parser) parseExactValue() ([]string, error) {
 	tok, _ := p.lookahead(Values)
 	if tok == EndOfStringToken || tok == CommaToken {
-		s.Insert("")
-		return s, nil
+		return []string{""}, nil
 	}
 	tok, lit := p.consume(Values)
 	if tok == IdentifierToken {
-		s.Insert(lit)
-		return s, nil
+		return []string{lit}, nil
 	}
 	return nil, fmt.Errorf("found '%s', expected: identifier", lit)
 }
@@ -926,7 +929,7 @@ func Parse(selector string, opts ...field.PathOption) (Selector, error) {
 // callers. This function has two callers now, one returns a Selector interface and the other
 // returns a list of requirements.
 func parse(selector string, path *field.Path) (internalSelector, error) {
-	p := &Parser{l: &Lexer{s: selector, pos: 0}, path: path}
+	p := &Parser{l: &Lexer{s: selector, pos: 0}, scannedItems: make([]ScannedItem, 0, 8), path: path}
 	items, err := p.parse()
 	if err != nil {
 		return nil, err
