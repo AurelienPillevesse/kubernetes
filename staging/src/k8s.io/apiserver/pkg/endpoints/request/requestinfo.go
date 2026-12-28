@@ -129,7 +129,7 @@ func (r *RequestInfoFactory) NewRequestInfo(req *http.Request) (*RequestInfo, er
 	requestInfo := RequestInfo{
 		IsResourceRequest: false,
 		Path:              req.URL.Path,
-		Verb:              strings.ToLower(req.Method),
+		Verb:              lowerMethod(req.Method),
 	}
 
 	currentParts := splitPath(req.URL.Path)
@@ -219,19 +219,31 @@ func (r *RequestInfoFactory) NewRequestInfo(req *http.Request) (*RequestInfo, er
 	}
 
 	// if there's no name on the request and we thought it was a get before, then the actual verb is a list or a watch
+	// URL.Query() re-parses the query string on every call, so parse it at most once.
+	var query map[string][]string
+	getQuery := func() map[string][]string {
+		if query == nil {
+			query = req.URL.Query()
+		}
+		return query
+	}
+
 	if len(requestInfo.Name) == 0 && requestInfo.Verb == "get" {
 		opts := metainternalversion.ListOptions{}
-		if err := metainternalversionscheme.ParameterCodec.DecodeParameters(req.URL.Query(), metav1.SchemeGroupVersion, &opts); err != nil {
-			// An error in parsing request will result in default to "list" and not setting "name" field.
-			klog.ErrorS(err, "Couldn't parse request", "request", req.URL.Query())
-			// Reset opts to not rely on partial results from parsing.
-			// However, if watch is set, let's report it.
-			opts = metainternalversion.ListOptions{}
-			if values := req.URL.Query()["watch"]; len(values) > 0 {
-				switch strings.ToLower(values[0]) {
-				case "false", "0":
-				default:
-					opts.Watch = true
+		// Decoding empty options always yields list with no field selector.
+		if len(req.URL.RawQuery) > 0 {
+			if err := metainternalversionscheme.ParameterCodec.DecodeParameters(getQuery(), metav1.SchemeGroupVersion, &opts); err != nil {
+				// An error in parsing request will result in default to "list" and not setting "name" field.
+				klog.ErrorS(err, "Couldn't parse request", "request", getQuery())
+				// Reset opts to not rely on partial results from parsing.
+				// However, if watch is set, let's report it.
+				opts = metainternalversion.ListOptions{}
+				if values := getQuery()["watch"]; len(values) > 0 {
+					switch strings.ToLower(values[0]) {
+					case "false", "0":
+					default:
+						opts.Watch = true
+					}
 				}
 			}
 		}
@@ -262,10 +274,10 @@ func (r *RequestInfoFactory) NewRequestInfo(req *http.Request) (*RequestInfo, er
 		// interestingly these are parsed above, but the current structure there means that if one (or anything) in the
 		// listOptions fails to decode, the field and label selectors are lost.
 		// therefore, do the straight query param read here.
-		if vals := req.URL.Query()["fieldSelector"]; len(vals) > 0 {
+		if vals := getQuery()["fieldSelector"]; len(vals) > 0 {
 			requestInfo.FieldSelector = vals[0]
 		}
-		if vals := req.URL.Query()["labelSelector"]; len(vals) > 0 {
+		if vals := getQuery()["labelSelector"]; len(vals) > 0 {
 			requestInfo.LabelSelector = vals[0]
 		}
 	}
@@ -298,4 +310,27 @@ func splitPath(path string) []string {
 		return []string{}
 	}
 	return strings.Split(path, "/")
+}
+
+// lowerMethod returns the lowercase HTTP method without allocating for the
+// standard methods, which is what almost every request uses.
+func lowerMethod(method string) string {
+	switch method {
+	case MethodGet:
+		return "get"
+	case MethodHead:
+		return "head"
+	case MethodPost:
+		return "post"
+	case MethodPut:
+		return "put"
+	case MethodPatch:
+		return "patch"
+	case MethodDelete:
+		return "delete"
+	case http.MethodOptions:
+		return "options"
+	default:
+		return strings.ToLower(method)
+	}
 }
