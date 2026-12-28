@@ -204,10 +204,66 @@ func AllContainersRestartCleanedUp(pod *v1.Pod, podStatus *PodStatus) bool {
 // the running container with its desired spec.
 // Note: remember to update hashValues in container_hash_test.go as well.
 func HashContainer(container *v1.Container) uint64 {
+	// The hash value is persisted in an annotation and compared across
+	// kubelet restarts and upgrades, so it must not change. The fast path
+	// below reproduces byte for byte what the slow path feeds to FNV-1a:
+	// DeepHashObject spews the JSON document as "([]uint8)[123 34 ...]",
+	// the decimal list of its bytes. It only applies when name and image
+	// contain no character json.Marshal would escape, which covers DNS
+	// label names and image references; anything else takes the slow path.
+	if isHashSafeString(container.Name) && isHashSafeString(container.Image) {
+		containerJSON := `{"image":"` + container.Image + `","name":"` + container.Name + `"}`
+		return uint64(hashSpewedBytes(containerJSON))
+	}
 	hash := fnv.New32a()
 	containerJSON, _ := json.Marshal(pickFieldsToHash(container))
 	hashutil.DeepHashObject(hash, containerJSON)
 	return uint64(hash.Sum32())
+}
+
+// isHashSafeString reports whether json.Marshal would emit s unchanged
+// inside a JSON string: printable ASCII except the characters it escapes.
+func isHashSafeString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
+// hashSpewedBytes returns the FNV-1a 32 hash of the spew representation of
+// a []byte holding s, that is "([]uint8)[" followed by the decimal value of
+// each byte separated by spaces and a closing bracket.
+func hashSpewedBytes(s string) uint32 {
+	const (
+		offset32 = 2166136261
+		prime32  = 16777619
+	)
+	hash := uint32(offset32)
+	write := func(c byte) {
+		hash ^= uint32(c)
+		hash *= prime32
+	}
+	for _, c := range []byte("([]uint8)[") {
+		write(c)
+	}
+	for i := 0; i < len(s); i++ {
+		if i > 0 {
+			write(' ')
+		}
+		b := s[i]
+		if b >= 100 {
+			write('0' + b/100)
+		}
+		if b >= 10 {
+			write('0' + b/10%10)
+		}
+		write('0' + b%10)
+	}
+	write(']')
+	return hash
 }
 
 // pickFieldsToHash pick fields that will affect the running status of the container for hash,
