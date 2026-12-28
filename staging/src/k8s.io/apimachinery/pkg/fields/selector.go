@@ -360,10 +360,7 @@ func ParseSelectorOrDie(s string) Selector {
 // ParseSelector takes a string representing a selector and returns an
 // object suitable for matching, or an error.
 func ParseSelector(selector string) (Selector, error) {
-	return parseSelector(selector,
-		func(lhs, rhs string) (newLhs, newRhs string, err error) {
-			return lhs, rhs, nil
-		})
+	return parseSelector(selector, nil)
 }
 
 // ParseAndTransformSelector parses the selector and runs them through the given TransformFunc.
@@ -384,8 +381,8 @@ func splitTerms(fieldSelector string) []string {
 	terms := make([]string, 0, 1)
 	startIndex := 0
 	inSlash := false
-	for i, c := range fieldSelector {
-		switch {
+	for i := 0; i < len(fieldSelector); i++ {
+		switch c := fieldSelector[i]; {
 		case inSlash:
 			inSlash = false
 		case c == '\\':
@@ -416,13 +413,18 @@ var termOperators = []string{notEqualOperator, doubleEqualOperator, equalOperato
 // no escaping of special characters is supported in the lhs value, so the first occurrence of a recognized operator is used as the split point.
 // the literal rhs is returned, and the caller is responsible for applying any desired unescaping.
 func splitTerm(term string) (lhs, op, rhs string, ok bool) {
-	for i := range term {
-		remaining := term[i:]
+	for i := 0; i < len(term); {
+		j := strings.IndexAny(term[i:], "=!")
+		if j < 0 {
+			break
+		}
+		i += j
 		for _, op := range termOperators {
-			if strings.HasPrefix(remaining, op) {
+			if strings.HasPrefix(term[i:], op) {
 				return term[0:i], op, term[i+len(op):], true
 			}
 		}
+		i++
 	}
 	return "", "", "", false
 }
@@ -443,6 +445,11 @@ func parseSelector(selector string, fn TransformFunc) (Selector, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Transform drops terms with empty field and value; with no
+		// transform to apply, drop them here instead.
+		if fn == nil && len(lhs) == 0 && len(unescapedRHS) == 0 {
+			continue
+		}
 		switch op {
 		case notEqualOperator:
 			items = append(items, &notHasTerm{field: lhs, value: unescapedRHS})
@@ -453,6 +460,12 @@ func parseSelector(selector string, fn TransformFunc) (Selector, error) {
 		default:
 			return nil, fmt.Errorf("invalid selector: '%s'; can't understand '%s'", selector, part)
 		}
+	}
+	if fn == nil {
+		if len(items) == 1 {
+			return items[0], nil
+		}
+		return andTerm(items), nil
 	}
 	if len(items) == 1 {
 		return items[0].Transform(fn)
