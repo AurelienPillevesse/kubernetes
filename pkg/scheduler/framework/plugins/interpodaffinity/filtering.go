@@ -325,6 +325,15 @@ func (m *topologyToMatchedTermCountList) recordMatch(node *v1.Node, tk string, v
 	}
 	if tv, ok := node.Labels[tk]; ok {
 		pair := topologyPair{key: tk, value: tv}
+		// Coalesce counts for the same pair instead of appending one entry
+		// per matching pod. The number of distinct pairs per node is bounded
+		// by the distinct topology keys of the terms being evaluated.
+		for i := range *m {
+			if (*m)[i].topologyPair == pair {
+				(*m)[i].count += value
+				return
+			}
+		}
 		*m = append(*m, topologyPairCount{
 			topologyPair: pair,
 			count:        value,
