@@ -186,17 +186,16 @@ func MetaObjectToName(obj metav1.Object) ObjectName {
 // TODO: replace key-as-string with a key-as-struct so that this
 // packing/unpacking won't be necessary.
 func SplitMetaNamespaceKey(key string) (namespace, name string, err error) {
-	parts := strings.Split(key, "/")
-	switch len(parts) {
-	case 1:
-		// name only, no namespace
-		return "", parts[0], nil
-	case 2:
+	if i := strings.IndexByte(key, '/'); i >= 0 {
+		if strings.IndexByte(key[i+1:], '/') >= 0 {
+			return "", "", fmt.Errorf("unexpected key format: %q", key)
+		}
 		// namespace and name
-		return parts[0], parts[1], nil
+		return key[:i], key[i+1:], nil
 	}
 
-	return "", "", fmt.Errorf("unexpected key format: %q", key)
+	// name only, no namespace
+	return "", key, nil
 }
 
 // `*cache` implements Indexer in terms of a ThreadSafeStore and an
