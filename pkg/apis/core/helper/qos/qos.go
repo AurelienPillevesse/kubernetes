@@ -19,13 +19,12 @@ limitations under the License.
 package qos
 
 import (
-	"k8s.io/apimachinery/pkg/util/sets"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/kubernetes/pkg/apis/core"
 	"k8s.io/kubernetes/pkg/features"
 )
 
-var supportedQoSComputeResources = sets.New(core.ResourceCPU, core.ResourceMemory)
+var supportedQoSComputeResources = [...]core.ResourceName{core.ResourceCPU, core.ResourceMemory}
 
 // GetPodQOS returns the QoS class of a pod persisted in the PodStatus.QOSClass field.
 // If PodStatus.QOSClass is empty, it returns value of ComputePodQOS() which evaluates pod's QoS class.
@@ -88,7 +87,7 @@ func requirementsQOS(resources *core.ResourceRequirements) core.PodQOSClass {
 	}
 
 	var qos core.PodQOSClass
-	for res := range supportedQoSComputeResources {
+	for _, res := range supportedQoSComputeResources {
 		resQOS := resourceQOS(resources, res)
 		if resQOS == core.PodQOSBurstable {
 			return resQOS // If any resource is Burstable, we know the pod isn't BestEffort or Guaranteed
@@ -128,7 +127,7 @@ func resourceQOS(resources *core.ResourceRequirements, res core.ResourceName) co
 // resources that set neither, for example only limits.swap, leave it to the
 // containers.
 func usePodLevelResourcesForQOS(pod *core.Pod) bool {
-	if !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) || pod.Spec.Resources == nil {
+	if pod.Spec.Resources == nil || !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) {
 		return false
 	}
 	if hasQoSComputeResources(pod.Spec.Resources) {
@@ -143,7 +142,7 @@ func usePodLevelResourcesForQOS(pod *core.Pod) bool {
 // hasQoSComputeResources reports whether resources sets a request or a limit
 // for a resource that the QoS class depends on.
 func hasQoSComputeResources(resources *core.ResourceRequirements) bool {
-	for res := range supportedQoSComputeResources {
+	for _, res := range supportedQoSComputeResources {
 		if _, ok := resources.Requests[res]; ok {
 			return true
 		}
